@@ -6,6 +6,7 @@ import multerPkg from 'multer';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
+import { Resend } from 'resend';
 
 const required = ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY'];
 const missing = required.filter((key) => !process.env[key]);
@@ -19,6 +20,49 @@ const service = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERV
   auth: { autoRefreshToken: false, persistSession: false },
 });
 const officerRoles = new Set(['treasurer', 'secretary', 'chairperson', 'admin']);
+
+// ── Resend transactional email ─────────────────────────────────────────────
+// Set RESEND_API_KEY in your environment. If not set, emails are skipped
+// gracefully (logged to console only).
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
+const EMAIL_FROM = process.env.EMAIL_FROM || 'NProFaCo COOPTRACK <no-reply@nprofaco.coop>';
+
+async function sendTransactionEmail({ to, name, subject, heading, lines, amount }) {
+  if (!resend || !to) return; // silently skip if Resend not configured or no email
+  const moneyFmt = (v) => `₱${Number(v || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const rows = lines.map((l) => `<tr><td style="padding:6px 0;color:#475569;font-size:13px;">${l.label}</td><td style="padding:6px 0;text-align:right;font-weight:700;font-size:13px;color:#0f172a;">${l.value}</td></tr>`).join('');
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <body style="margin:0;padding:0;background:#f8fafc;font-family:Inter,sans-serif;">
+      <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;padding:32px 0;">
+        <tr><td align="center">
+          <table width="560" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 2px 16px rgba(0,0,0,0.07);">
+            <tr><td style="background:linear-gradient(135deg,#166534,#15803d);padding:28px 32px;">
+              <p style="margin:0;color:#bbf7d0;font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;">COOPTRACK e-Portal</p>
+              <h1 style="margin:8px 0 0;color:#ffffff;font-size:20px;font-weight:800;">${heading}</h1>
+            </td></tr>
+            <tr><td style="padding:28px 32px;">
+              <p style="margin:0 0 16px;color:#334155;font-size:14px;">Hello <strong>${name || 'Member'}</strong>,</p>
+              <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;margin:0 0 20px;">
+                ${rows}
+                ${amount ? `<tr><td style="padding:10px 0 6px;font-size:13px;font-weight:700;color:#166534;">Total</td><td style="padding:10px 0 6px;text-align:right;font-size:16px;font-weight:800;color:#166534;">${moneyFmt(amount)}</td></tr>` : ''}
+              </table>
+              <p style="margin:0 0 8px;color:#64748b;font-size:12px;">This is an automated confirmation from COOPTRACK. All transactions are timestamped and auditable by cooperative officers.</p>
+              <p style="margin:0;color:#64748b;font-size:12px;">— Naujan Progressive Farmers Cooperative (NProFaCo)</p>
+            </td></tr>
+          </table>
+        </td></tr>
+      </table>
+    </body>
+    </html>`;
+  try {
+    await resend.emails.send({ from: EMAIL_FROM, to, subject, html });
+  } catch (err) {
+    // Non-fatal — log and continue
+    console.error('[email] Failed to send transaction email:', err.message);
+  }
+}
 
 app.disable('x-powered-by');
 app.use(helmet());
@@ -287,6 +331,20 @@ app.post('/api/loans', asyncRoute(async (req, res) => {
   });
   if (error) throw error;
   res.status(201).json({ id: data, message: 'Loan application sent to cooperative officers for review.' });
+  // Email confirmation
+  sendTransactionEmail({
+    to: req.auth.user.email,
+    name: req.auth.profile.full_name,
+    subject: 'Loan Application Received — NProFaCo COOPTRACK',
+    heading: 'Loan Application Received',
+    lines: [
+      { label: 'Principal requested', value: `₱${input.principal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+      { label: 'Term', value: `${input.termDays} days` },
+      { label: 'Purpose', value: input.purpose },
+      { label: 'Status', value: 'Pending officer review' },
+    ],
+    amount: input.principal,
+  });
 }));
 
 app.post('/api/deposit-notices', asyncRoute(async (req, res) => {
@@ -304,6 +362,19 @@ app.post('/api/deposit-notices', asyncRoute(async (req, res) => {
     });
     if (error) throw error;
     res.status(201).json({ id: data, message: 'Deposit notice recorded. No funds are posted until an officer verifies the in-person payment.' });
+    sendTransactionEmail({
+      to: req.auth.user.email,
+      name: req.auth.profile.full_name,
+      subject: 'Deposit Notice Submitted — NProFaCo COOPTRACK',
+      heading: 'Deposit Notice Submitted',
+      lines: [
+        { label: 'Account', value: input.accountType === 'savings' ? 'Regular Savings' : 'Share Capital' },
+        { label: 'Declared amount', value: `₱${input.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+        { label: 'Note', value: input.note },
+        { label: 'Status', value: 'Pending in-person verification by officer' },
+      ],
+      amount: input.amount,
+    });
   } catch (error) {
     await recordFailedPaymentAttempt(req, { memberId: profile.member_id, category: 'DEPOSIT', action: 'DEPOSIT_NOTICE_ATTEMPT_FAILED', paymentType: 'deposit_notice', description: 'Deposit notice submission failed; no funds were posted.', amount: req.body?.amount });
     throw error;
@@ -419,6 +490,24 @@ app.post('/api/officer/deposits/:noticeId/verify', requireOfficer, asyncRoute(as
     const { data, error } = await service.rpc('verify_deposit_notice', { p_notice_id: req.params.noticeId, p_reference: input.reference, p_actor_id: req.auth.user.id });
     if (error) throw error;
     res.json({ id: data, message: 'Deposit posted to the member ledger.' });
+    // Notify the member
+    const { data: noticeData } = await service.from('deposit_notices')
+      .select('member_id, account_type, amount, members(full_name, email)')
+      .eq('id', req.params.noticeId).maybeSingle();
+    if (noticeData?.members?.email) {
+      sendTransactionEmail({
+        to: noticeData.members.email,
+        name: noticeData.members.full_name,
+        subject: 'Deposit Verified & Posted — NProFaCo COOPTRACK',
+        heading: 'Deposit Verified',
+        lines: [
+          { label: 'Account', value: noticeData.account_type === 'savings' ? 'Regular Savings' : 'Share Capital' },
+          { label: 'Amount posted', value: `₱${Number(noticeData.amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+          { label: 'Status', value: 'Credited to your account ledger' },
+        ],
+        amount: noticeData.amount,
+      });
+    }
   } catch (error) {
     await recordFailedPaymentAttempt(req, { memberId, category: 'DEPOSIT', action: 'DEPOSIT_VERIFICATION_ATTEMPT_FAILED', paymentType: 'deposit_verification', description: 'Cash deposit verification failed; no ledger posting was confirmed.', amount: req.body?.amount });
     throw error;
@@ -430,6 +519,27 @@ app.post('/api/officer/loans/:loanId/review', requireOfficer, asyncRoute(async (
   const { data, error } = await service.rpc('review_loan_application', { p_loan_id: req.params.loanId, p_approved: input.approved, p_reason: input.reason || null, p_actor_id: req.auth.user.id });
   if (error) throw error;
   res.json({ id: data, message: input.approved ? 'Loan approved.' : 'Loan rejected.' });
+  // Notify the borrower
+  const { data: loanData } = await service.from('loans')
+    .select('principal, purpose, member_id, members(full_name, email)')
+    .eq('id', req.params.loanId).maybeSingle();
+  if (loanData?.members?.email) {
+    sendTransactionEmail({
+      to: loanData.members.email,
+      name: loanData.members.full_name,
+      subject: input.approved
+        ? 'Loan Approved — NProFaCo COOPTRACK'
+        : 'Loan Application Update — NProFaCo COOPTRACK',
+      heading: input.approved ? 'Your Loan Has Been Approved' : 'Loan Application Not Approved',
+      lines: [
+        { label: 'Purpose', value: loanData.purpose },
+        { label: 'Principal', value: `₱${Number(loanData.principal).toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+        { label: 'Decision', value: input.approved ? 'Approved — disbursement is handled in person' : 'Not approved' },
+        ...(input.reason ? [{ label: 'Note', value: input.reason }] : []),
+      ],
+      amount: input.approved ? loanData.principal : null,
+    });
+  }
 }));
 
 app.post('/api/officer/loans/:loanId/payments', requireOfficer, asyncRoute(async (req, res) => {
@@ -467,6 +577,18 @@ app.post('/api/me/savings/deposit', asyncRoute(async (req, res) => {
   });
   if (error) throw error;
   res.status(201).json({ id: entryId, message: `₱${input.amount.toLocaleString()} added to your savings balance.` });
+  sendTransactionEmail({
+    to: req.auth.user.email,
+    name: req.auth.profile.full_name,
+    subject: 'Savings Deposit Confirmed — NProFaCo COOPTRACK',
+    heading: 'Savings Deposit Successful',
+    lines: [
+      { label: 'Amount added', value: `₱${input.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+      { label: 'Note', value: input.note },
+      { label: 'Status', value: 'Posted to your savings balance' },
+    ],
+    amount: input.amount,
+  });
 }));
 
 // ── Member savings: withdraw ───────────────────────────────────────────────
@@ -527,6 +649,18 @@ app.post('/api/me/savings/pay-loan', asyncRoute(async (req, res) => {
     throw error;
   }
   res.status(201).json({ id: result, message: `₱${input.amount.toLocaleString()} paid toward your loan from savings.` });
+  sendTransactionEmail({
+    to: req.auth.user.email,
+    name: req.auth.profile.full_name,
+    subject: 'Loan Payment from Savings — NProFaCo COOPTRACK',
+    heading: 'Loan Payment Processed',
+    lines: [
+      { label: 'Amount paid', value: `₱${input.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}` },
+      { label: 'Source', value: 'Member savings balance' },
+      { label: 'Status', value: 'Payment posted to loan ledger' },
+    ],
+    amount: input.amount,
+  });
 }));
 
 
