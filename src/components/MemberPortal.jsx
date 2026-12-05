@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
 import {
   ArrowLeft, ArrowUpRight, BadgeCheck, CircleDollarSign,
-  HandCoins, Landmark, LogOut, MinusCircle, PiggyBank,
+  HandCoins, Landmark, LogOut, PiggyBank,
   PlusCircle, UserRound, Wallet,
 } from 'lucide-react';
 import LoanCalculator from './LoanCalculator.jsx';
@@ -38,7 +38,7 @@ export default function MemberPortal({
   const [profileOpen, setProfileOpen] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);   // old deposit notice
   const [savingsOpen, setSavingsOpen] = useState(false);   // add savings balance
-  const [withdrawOpen, setWithdrawOpen] = useState(false); // withdraw savings
+
   const [payLoanOpen, setPayLoanOpen] = useState(false);   // pay loan from savings
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState('');
@@ -101,17 +101,6 @@ export default function MemberPortal({
     const data = new FormData(e.currentTarget);
     await wrap(setSavingsOpen, () =>
       onSavingsDeposit({ amount: Number(data.get('amount')), note: data.get('note') })
-    );
-  }
-
-  // ── Withdraw savings ───────────────────────────────────────────────────
-  async function handleWithdraw(e) {
-    e.preventDefault();
-    const data = new FormData(e.currentTarget);
-    const amount = Number(data.get('amount'));
-    if (amount > savings) { setFormError(`You only have ${money(savings)} in savings.`); return; }
-    await wrap(setWithdrawOpen, () =>
-      onSavingsWithdraw({ amount, reason: data.get('reason') })
     );
   }
 
@@ -230,14 +219,7 @@ export default function MemberPortal({
               >
                 <PlusCircle size={14} /> Add savings balance
               </button>
-              {/* ── WITHDRAW SAVINGS ── */}
-              <button
-                onClick={() => openModal(setWithdrawOpen)}
-                disabled={savings <= 0}
-                className="flex items-center gap-2 rounded-xl border border-white/30 px-3 py-2 text-xs font-bold text-white hover:bg-white/10 transition disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <MinusCircle size={14} /> Withdraw savings
-              </button>
+
               {/* ── PAY LOAN FROM SAVINGS ── */}
               {activeLoan && savings > 0 && (
                 <button
@@ -387,29 +369,6 @@ export default function MemberPortal({
             {formError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{formError}</p>}
             <button disabled={formBusy} className="w-full rounded-xl bg-coop-800 py-3 text-sm font-bold text-white disabled:opacity-60 hover:bg-coop-950 transition">
               {formBusy ? 'Processing…' : 'Add to savings'}
-            </button>
-          </form>
-        </Modal>
-      )}
-
-      {/* Withdraw savings */}
-      {withdrawOpen && (
-        <Modal title="Withdraw Savings" onClose={() => setWithdrawOpen(false)}>
-          <div className="mb-4 rounded-xl border border-amber-100 bg-amber-50 p-3 text-xs text-amber-900">
-            Current savings balance: <strong>{money(savings)}</strong>. Withdrawal requests are recorded and visible to cooperative officers.
-          </div>
-          <form className="space-y-4" onSubmit={handleWithdraw}>
-            <label className="block text-xs font-bold text-slate-700">
-              Amount to withdraw (₱)
-              <input name="amount" required type="number" min="1" max={savings} step="0.01" className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-coop-600 focus:outline-none" placeholder={`Max: ${money(savings)}`} />
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Reason for withdrawal
-              <textarea name="reason" required maxLength="300" rows="2" className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-coop-600 focus:outline-none" placeholder="e.g. Emergency expense" />
-            </label>
-            {formError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{formError}</p>}
-            <button disabled={formBusy} className="w-full rounded-xl bg-amber-700 py-3 text-sm font-bold text-white disabled:opacity-60 hover:bg-amber-800 transition">
-              {formBusy ? 'Processing…' : 'Request withdrawal'}
             </button>
           </form>
         </Modal>
