@@ -384,7 +384,7 @@ app.post('/api/deposit-notices', asyncRoute(async (req, res) => {
 // ── Officer routes ─────────────────────────────────────────────────────────
 app.get('/api/officer/overview', requireOfficer, asyncRoute(async (req, res) => {
   const [membersResult, appsResult, loansResult, noticesResult, logsResult, entriesResult, profilesResult] = await Promise.all([
-    service.from('members').select('id, auth_user_id, member_code, full_name, email, phone, address, classification, membership_fee_paid').order('full_name'),
+    service.from('members').select('id, auth_user_id, member_code, full_name, email, phone, address, classification, membership_fee_paid').eq('archived', false).order('full_name'),
     service.from('membership_applications').select('id, full_name, email, phone, address, farm_details, created_at').eq('status', 'pending').order('created_at'),
     service.from('loans').select('id, member_id, principal, term_days, purpose, interest, total_payable, amount_paid, status, created_at').order('created_at', { ascending: false }),
     service.from('deposit_notices').select('id, member_id, account_type, amount, note, created_at').eq('status', 'pending').order('created_at'),
@@ -663,6 +663,121 @@ app.post('/api/me/savings/pay-loan', asyncRoute(async (req, res) => {
   });
 }));
 
+// ── Admin: get archived members ────────────────────────────────────────────
+app.get('/api/officer/members/archived', requireAdmin, asyncRoute(async (_req, res) => {
+  const { data, error } = await service
+    .from('members')
+    .select('id, member_code, full_name, email, phone, address, classification, archived_at')
+    .eq('archived', true)
+    .order('archived_at', { ascending: false });
+  if (error) throw error;
+  res.json({ members: data || [] });
+}));
+
+// ── Admin: archive a member ────────────────────────────────────────────────
+app.post('/api/officer/members/:memberId/archive', requireAdmin, asyncRoute(async (req, res) => {
+  const { data: member, error: memberError } = await service
+    .from('members').select('id, full_name, auth_user_id').eq('id', req.params.memberId).maybeSingle();
+  if (memberError) throw memberError;
+  if (!member) return res.status(404).json({ error: 'Member not found.' });
+
+  if (member.auth_user_id) {
+    const { error: banError } = await service.auth.admin.updateUserById(member.auth_user_id, { ban_duration: '876600h' });
+    if (banError) console.error('Could not ban archived user auth account:', banError.message);
+  }
+
+  const { error } = await service
+    .from('members')
+    .update({ archived: true, archived_at: new Date().toISOString() })
+    .eq('id', req.params.memberId);
+  if (error) throw error;
+
+  await service.from('transaction_logs').insert({
+    member_id: req.params.memberId,
+    actor_id: req.auth.user.id,
+    category: 'MEMBERSHIP',
+    action: 'MEMBER_ARCHIVED',
+    description: 'Member archived by administrator. Login access revoked.',
+    metadata: { archived_by: req.auth.user.id },
+  });
+
+  res.json({ message: `${member.full_name} has been archived and their login access revoked.` });
+}));
+
+// ── Admin: restore an archived member ─────────────────────────────────────
+app.post('/api/officer/members/:memberId/restore', requireAdmin, asyncRoute(async (req, res) => {
+  const { data: member, error: memberError } = await service
+    .from('members').select('id, full_name, auth_user_id, archived').eq('id', req.params.memberId).maybeSingle();
+  if (memberError) throw memberError;
+  if (!member) return res.status(404).json({ error: 'Member not found.' });
+  if (!member.archived) return res.status(409).json({ error: 'Member is not archived.' });
+
+  if (member.auth_user_id) {
+    const { error: unbanError } = await service.auth.admin.updateUserById(member.auth_user_id, { ban_duration: 'none' });
+    if (unbanError) console.error('Could not unban restored user auth account:', unbanError.message);
+  }
+
+  const { error } = await service
+    .from('members')
+    .update({ archived: false, archived_at: null })
+    .eq('id', req.params.memberId);
+  if (error) throw error;
+
+  await service.from('transaction_logs').insert({
+    member_id: req.params.memberId,
+    actor_id: req.auth.user.id,
+    category: 'MEMBERSHIP',
+    action: 'MEMBER_RESTORED',
+    description: 'Member restored from archive by administrator. Login access reinstated.',
+    metadata: { restored_by: req.auth.user.id },
+  });
+
+  res.json({ message: `${member.full_name} has been restored to the active member register.` });
+}));
+
+// ── Admin: edit member info ────────────────────────────────────────────────
+app.patch('/api/officer/members/:memberId/info', requireAdmin, asyncRoute(async (req, res) => {
+  const input = validate(z.object({
+    full_name:      z.string().trim().min(2).max(160),
+    email:          z.string().trim().email().max(254),
+    phone:          z.string().trim().max(30).optional().default(''),
+    address:        z.string().trim().max(250).optional().default(''),
+    farm_details:   z.string().trim().max(500).optional().default(''),
+    classification: z.enum(['regular', 'contributing_farmer']),
+  }), req.body);
+
+  const { data: existing, error: lookupError } = await service
+    .from('members').select('id, full_name, email').eq('id', req.params.memberId).maybeSingle();
+  if (lookupError) throw lookupError;
+  if (!existing) return res.status(404).json({ error: 'Member not found.' });
+
+  const { error } = await service
+    .from('members')
+    .update({
+      full_name:      input.full_name,
+      email:          input.email.toLowerCase(),
+      phone:          input.phone,
+      address:        input.address,
+      farm_details:   input.farm_details,
+      classification: input.classification,
+    })
+    .eq('id', req.params.memberId);
+  if (error) {
+    if (error.code === '23505') return res.status(409).json({ error: 'That email address is already in use by another member.' });
+    throw error;
+  }
+
+  await service.from('transaction_logs').insert({
+    member_id: req.params.memberId,
+    actor_id: req.auth.user.id,
+    category: 'MEMBERSHIP',
+    action: 'MEMBER_INFO_UPDATED',
+    description: `Administrator updated member information for ${existing.full_name}.`,
+    metadata: { previous_name: existing.full_name, previous_email: existing.email },
+  });
+
+  res.json({ message: 'Member information updated.' });
+}));
 
 app.post('/api/officer/savings/direct', requireTreasurerOrAdmin, asyncRoute(async (req, res) => {
   const input = validate(z.object({ memberId: z.string().uuid(), amount: z.number().finite().positive().max(1_000_000), reference: z.string().trim().min(2).max(120) }), req.body);
