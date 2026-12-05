@@ -67,7 +67,11 @@ export default function MemberPortal({ dashboard, onLoanSubmit, onDepositNotice,
       <div className="min-h-screen bg-slate-50">
         <header className="border-b border-slate-200 bg-white">
           <div className="mx-auto flex h-[68px] max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-            <div className="flex items-center gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-coop-800 text-white"><Landmark size={18} /></span><div><p className="font-display font-extrabold text-slate-900">COOPTRACK <span className="rounded-full bg-coop-100 px-2 py-0.5 text-[10px] text-coop-800">Member Portal</span></p><p className="text-[11px] text-slate-500">NProFaCo • Barcenaga, Naujan</p></div></div>
+            <div className="flex items-center gap-3"><img
+    src="/cooptrack-logo.png"
+    alt="NProFaCo Logo"
+    className="h-10 w-10 rounded-xl object-contain"
+/><div><p className="font-display font-extrabold text-slate-900">COOPTRACK <span className="rounded-full bg-coop-100 px-2 py-0.5 text-[10px] text-coop-800">Member Portal</span></p><p className="text-[11px] text-slate-500">NProFaCo • Barcenaga, Naujan</p></div></div>
             <button onClick={onSignOut} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600"><LogOut size={15} /> Sign out</button>
           </div>
         </header>
@@ -87,7 +91,11 @@ export default function MemberPortal({ dashboard, onLoanSubmit, onDepositNotice,
     <div className="min-h-screen bg-slate-50">
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-[68px] max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3"><button onClick={onBack} aria-label="Return to homepage" className="rounded-xl p-2 text-slate-500 hover:bg-coop-50 hover:text-coop-800"><ArrowLeft size={18} /></button><div className="h-7 w-px bg-slate-200" /><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-coop-800 text-white"><Landmark size={18} /></span><div><p className="font-display font-extrabold text-slate-900">COOPTRACK <span className="rounded-full bg-coop-100 px-2 py-0.5 text-[10px] text-coop-800">Member Portal</span></p><p className="text-[11px] text-slate-500">NProFaCo • Barcenaga, Naujan</p></div></div>
+          <div className="flex items-center gap-3"><button onClick={onBack} aria-label="Return to homepage" className="rounded-xl p-2 text-slate-500 hover:bg-coop-50 hover:text-coop-800"><ArrowLeft size={18} /></button><div className="h-7 w-px bg-slate-200" /><img
+    src="/cooptrack-logo.png"
+    alt="NProFaCo Logo"
+    className="h-10 w-10 rounded-xl object-contain"
+/><div><p className="font-display font-extrabold text-slate-900">COOPTRACK <span className="rounded-full bg-coop-100 px-2 py-0.5 text-[10px] text-coop-800">Member Portal</span></p><p className="text-[11px] text-slate-500">NProFaCo • Barcenaga, Naujan</p></div></div>
           <button onClick={onSignOut} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-red-50 hover:text-red-700"><LogOut size={15} /><span className="hidden sm:inline">Sign out</span></button>
         </div>
       </header>

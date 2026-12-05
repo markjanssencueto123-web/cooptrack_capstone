@@ -2,6 +2,7 @@ import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
+import multerPkg from 'multer';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
@@ -653,5 +654,221 @@ function createSavingsHistory(entries) {
     };
   });
 }
+
+// ── Treasurer: direct savings deposit ─────────────────────────────────────
+function requireTreasurerOrAdmin(req, res, next) {
+  const { role } = req.auth.profile;
+  if (role !== 'treasurer' && role !== 'admin') {
+    return res.status(403).json({ error: 'Treasurer or Administrator permissions are required.' });
+  }
+  next();
+}
+
+app.post('/api/officer/savings/direct', requireTreasurerOrAdmin, asyncRoute(async (req, res) => {
+  const input = validate(z.object({
+    memberId: z.string().uuid(),
+    amount: z.number().finite().positive().max(1_000_000),
+    reference: z.string().trim().min(2).max(120),
+  }), req.body);
+
+  const { data: member, error: memberError } = await service
+    .from('members').select('id').eq('id', input.memberId).maybeSingle();
+  if (memberError) throw memberError;
+  if (!member) return res.status(404).json({ error: 'Member not found.' });
+
+  // Post directly as a verified account entry
+  const { data: entryId, error } = await service.rpc('treasurer_post_savings', {
+    p_member_id: input.memberId,
+    p_amount: input.amount,
+    p_reference: input.reference,
+    p_actor_id: req.auth.user.id,
+  });
+  if (error) throw error;
+  res.status(201).json({ id: entryId, message: 'Savings deposit posted to member ledger.' });
+}));
+
+// ── Treasurer: BOD honorarium / expenses ───────────────────────────────────
+app.get('/api/officer/honorarium', requireTreasurerOrAdmin, asyncRoute(async (_req, res) => {
+  const { data, error } = await service
+    .from('bod_honorarium')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  res.json({ records: data || [] });
+}));
+
+app.post('/api/officer/honorarium', requireTreasurerOrAdmin, asyncRoute(async (req, res) => {
+  const input = validate(z.object({
+    recipient: z.string().trim().min(1).max(160),
+    role: z.string().trim().max(80).optional().default(''),
+    amount: z.number().finite().positive().max(1_000_000),
+    type: z.enum(['honorarium', 'expense', 'allowance', 'other']),
+    description: z.string().trim().max(500).optional().default(''),
+    period: z.string().trim().max(80).optional().default(''),
+  }), req.body);
+  const { data, error } = await service
+    .from('bod_honorarium')
+    .insert({ ...input, recorded_by: req.auth.user.id })
+    .select('id')
+    .single();
+  if (error) throw error;
+  res.status(201).json({ id: data.id, message: 'Honorarium/expense recorded.' });
+}));
+
+// ── Secretary: officer announcement management ─────────────────────────────
+function requireSecretaryOrAdmin(req, res, next) {
+  const { role } = req.auth.profile;
+  if (role !== 'secretary' && role !== 'admin') {
+    return res.status(403).json({ error: 'Secretary or Administrator permissions are required.' });
+  }
+  next();
+}
+
+app.get('/api/officer/announcements', requireOfficer, asyncRoute(async (_req, res) => {
+  const { data, error } = await service
+    .from('announcements')
+    .select('id, title, body, published, published_at, created_at')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  res.json({ announcements: data || [] });
+}));
+
+app.post('/api/officer/announcements', requireSecretaryOrAdmin, asyncRoute(async (req, res) => {
+  const input = validate(z.object({
+    title: z.string().trim().min(1).max(300),
+    body: z.string().trim().min(1).max(5000),
+    published: z.boolean().optional().default(false),
+  }), req.body);
+  const now = new Date().toISOString();
+  const { data, error } = await service
+    .from('announcements')
+    .insert({
+      title: input.title,
+      body: input.body,
+      published: input.published,
+      published_at: input.published ? now : null,
+    })
+    .select('id')
+    .single();
+  if (error) throw error;
+  res.status(201).json({ id: data.id, message: 'Announcement created.' });
+}));
+
+app.patch('/api/officer/announcements/:id', requireSecretaryOrAdmin, asyncRoute(async (req, res) => {
+  const input = validate(z.object({
+    published: z.boolean().optional(),
+    title: z.string().trim().min(1).max(300).optional(),
+    body: z.string().trim().min(1).max(5000).optional(),
+  }), req.body);
+  const update = { ...input };
+  if (input.published === true) update.published_at = new Date().toISOString();
+  if (input.published === false) update.published_at = null;
+  const { error } = await service.from('announcements').update(update).eq('id', req.params.id);
+  if (error) throw error;
+  res.json({ message: 'Announcement updated.' });
+}));
+
+app.delete('/api/officer/announcements/:id', requireSecretaryOrAdmin, asyncRoute(async (req, res) => {
+  const { error } = await service.from('announcements').delete().eq('id', req.params.id);
+  if (error) throw error;
+  res.json({ message: 'Announcement deleted.' });
+}));
+
+// ── Secretary: papers / file repository ───────────────────────────────────
+const multer = multerPkg;
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+  fileFilter(_req, file, cb) {
+    const allowed = [
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp',
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'text/plain',
+    ];
+    cb(null, allowed.includes(file.mimetype));
+  },
+});
+
+app.get('/api/officer/papers', requireOfficer, asyncRoute(async (_req, res) => {
+  const { data, error } = await service
+    .from('cooperative_papers')
+    .select('id, original_name, mime_type, size, category, description, storage_path, created_at, uploaded_by')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+
+  // Generate signed URLs for each file
+  const files = await Promise.all((data || []).map(async (file) => {
+    if (!file.storage_path) return { ...file, url: null };
+    const { data: urlData, error: urlError } = await service.storage
+      .from('coop-papers')
+      .createSignedUrl(file.storage_path, 3600); // 1 hour
+    return { ...file, url: urlError ? null : urlData?.signedUrl };
+  }));
+  res.json({ files });
+}));
+
+app.post(
+  '/api/officer/papers',
+  requireSecretaryOrAdmin,
+  upload.single('file'),
+  asyncRoute(async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'No file received.' });
+    const category = req.body.category || 'general';
+    const description = req.body.description || '';
+    const ext = req.file.originalname.split('.').pop() || 'bin';
+    const storagePath = `${category}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+
+    const { error: uploadError } = await service.storage
+      .from('coop-papers')
+      .upload(storagePath, req.file.buffer, {
+        contentType: req.file.mimetype,
+        upsert: false,
+      });
+    if (uploadError) throw uploadError;
+
+    const { data, error } = await service
+      .from('cooperative_papers')
+      .insert({
+        original_name: req.file.originalname,
+        mime_type: req.file.mimetype,
+        size: req.file.size,
+        category,
+        description,
+        storage_path: storagePath,
+        uploaded_by: req.auth.user.id,
+      })
+      .select('id')
+      .single();
+    if (error) {
+      // Roll back storage upload
+      await service.storage.from('coop-papers').remove([storagePath]);
+      throw error;
+    }
+    res.status(201).json({ id: data.id, message: 'File uploaded.' });
+  }),
+);
+
+app.delete('/api/officer/papers/:id', requireSecretaryOrAdmin, asyncRoute(async (req, res) => {
+  const { data: file, error: fetchError } = await service
+    .from('cooperative_papers')
+    .select('id, storage_path')
+    .eq('id', req.params.id)
+    .maybeSingle();
+  if (fetchError) throw fetchError;
+  if (!file) return res.status(404).json({ error: 'File not found.' });
+
+  if (file.storage_path) {
+    await service.storage.from('coop-papers').remove([file.storage_path]);
+  }
+  const { error } = await service.from('cooperative_papers').delete().eq('id', req.params.id);
+  if (error) throw error;
+  res.json({ message: 'File deleted.' });
+}));
 
 app.listen(port, () => console.log(`COOPTRACK API listening on http://localhost:${port}`));

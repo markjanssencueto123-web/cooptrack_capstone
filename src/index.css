@@ -5,7 +5,7 @@
 :root {
   font-family: Inter, sans-serif;
   color: #1e293b;
-  background: #f8fafc;
+  background: linear-gradient(135deg, #0a2f1f 0%, #1a4d2e 50%, #0a2f1f 100%);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
