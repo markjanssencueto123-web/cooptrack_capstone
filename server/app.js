@@ -448,7 +448,88 @@ app.post('/api/officer/loans/:loanId/payments', requireOfficer, asyncRoute(async
   }
 }));
 
-// ── Treasurer routes ───────────────────────────────────────────────────────
+// ── Member savings: direct deposit ────────────────────────────────────────
+app.post('/api/me/savings/deposit', asyncRoute(async (req, res) => {
+  const profile = req.auth.profile;
+  if (!profile.member_id || profile.role !== 'member') {
+    return res.status(403).json({ error: 'A linked member account is required.' });
+  }
+  const input = validate(z.object({
+    amount: z.number().finite().positive().max(1_000_000),
+    note: z.string().trim().min(2).max(300),
+  }), req.body);
+
+  const { data: entryId, error } = await service.rpc('member_add_savings', {
+    p_member_id: profile.member_id,
+    p_amount: input.amount,
+    p_note: input.note,
+    p_actor_id: req.auth.user.id,
+  });
+  if (error) throw error;
+  res.status(201).json({ id: entryId, message: `₱${input.amount.toLocaleString()} added to your savings balance.` });
+}));
+
+// ── Member savings: withdraw ───────────────────────────────────────────────
+app.post('/api/me/savings/withdraw', asyncRoute(async (req, res) => {
+  const profile = req.auth.profile;
+  if (!profile.member_id || profile.role !== 'member') {
+    return res.status(403).json({ error: 'A linked member account is required.' });
+  }
+  const input = validate(z.object({
+    amount: z.number().finite().positive().max(1_000_000),
+    reason: z.string().trim().min(2).max(300),
+  }), req.body);
+
+  const { data: logId, error } = await service.rpc('member_withdraw_savings', {
+    p_member_id: profile.member_id,
+    p_amount: input.amount,
+    p_reason: input.reason,
+    p_actor_id: req.auth.user.id,
+  });
+  if (error) {
+    if (error.message?.includes('Insufficient')) return res.status(400).json({ error: error.message });
+    throw error;
+  }
+  res.status(201).json({ id: logId, message: `₱${input.amount.toLocaleString()} withdrawn from your savings.` });
+}));
+
+// ── Member savings: pay loan ───────────────────────────────────────────────
+app.post('/api/me/savings/pay-loan', asyncRoute(async (req, res) => {
+  const profile = req.auth.profile;
+  if (!profile.member_id || profile.role !== 'member') {
+    return res.status(403).json({ error: 'A linked member account is required.' });
+  }
+  const input = validate(z.object({
+    loanId: z.string().uuid(),
+    amount: z.number().finite().positive().max(1_000_000),
+  }), req.body);
+
+  // Verify loan belongs to this member
+  const { data: loan, error: loanError } = await service
+    .from('loans').select('id, member_id, status').eq('id', input.loanId).maybeSingle();
+  if (loanError) throw loanError;
+  if (!loan) return res.status(404).json({ error: 'Loan not found.' });
+  if (loan.member_id !== profile.member_id) return res.status(403).json({ error: 'This loan does not belong to your account.' });
+  if (!['active_debt', 'partly_paid'].includes(loan.status)) {
+    return res.status(400).json({ error: 'This loan is not accepting repayments.' });
+  }
+
+  const { data: result, error } = await service.rpc('member_pay_loan_from_savings', {
+    p_member_id: profile.member_id,
+    p_loan_id: input.loanId,
+    p_amount: input.amount,
+    p_actor_id: req.auth.user.id,
+  });
+  if (error) {
+    if (error.message?.includes('Insufficient') || error.message?.includes('exceed')) {
+      return res.status(400).json({ error: error.message });
+    }
+    throw error;
+  }
+  res.status(201).json({ id: result, message: `₱${input.amount.toLocaleString()} paid toward your loan from savings.` });
+}));
+
+
 app.post('/api/officer/savings/direct', requireTreasurerOrAdmin, asyncRoute(async (req, res) => {
   const input = validate(z.object({ memberId: z.string().uuid(), amount: z.number().finite().positive().max(1_000_000), reference: z.string().trim().min(2).max(120) }), req.body);
   const { data: member, error: memberError } = await service.from('members').select('id').eq('id', input.memberId).maybeSingle();

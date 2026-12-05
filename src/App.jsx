@@ -280,6 +280,9 @@ export default function App() {
           onLoanSubmit={(body) => runMemberAction('/loans', body)}
           onDepositNotice={(body) => runMemberAction('/deposit-notices', body)}
           onProfileUpdate={(body) => runMemberAction('/me/profile', body, 'PATCH')}
+          onSavingsDeposit={(body) => runMemberAction('/me/savings/deposit', body)}
+          onSavingsWithdraw={(body) => runMemberAction('/me/savings/withdraw', body)}
+          onPayLoanFromSavings={(body) => runMemberAction('/me/savings/pay-loan', body)}
           onSignOut={signOut}
           onBack={() => setView('landing')}
         />
